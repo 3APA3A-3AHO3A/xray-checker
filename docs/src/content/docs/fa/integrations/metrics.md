@@ -65,7 +65,12 @@ xray_proxy_latency_ms{protocol="vless",address="example.com:443",name="proxy1",s
 - نوع: Gauge
 - مقادیر: همیشه 1
 - برچسب‌ها: همانند xray_proxy_status، به‌علاوه `reason`:
-  `timeout`، `closed`، `reset`، `refused`، `tls`، `dns`، `invalid_response` (کد وضعیت نادرست، IP بدون تغییر یا داده ناکافی)، `proxy` (خطای inbound محلی Xray) یا `other`
+  - `timeout`: پاسخی به‌موقع نرسید
+  - `closed`: Xray اتصال را بدون پاسخ بست. بیشتر خطاهای سمت سرور این‌گونه دیده می‌شوند: رد یا قطع اتصال، حل نشدن نام میزبان، شکست TLS handshake با سرور پروکسی
+  - `tls`: خطای TLS در URL بررسی، از طریق پروکسی
+  - `invalid_response`: کد وضعیت نادرست، IP بدون تغییر یا داده ناکافی
+  - `proxy`: inbound محلی Xray در دسترس نیست
+  - `other`: سایر موارد، لاگ را ببینید
 
 ### لیبل‌های سفارشی
 

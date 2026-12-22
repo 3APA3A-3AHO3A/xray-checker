@@ -40,39 +40,65 @@ func closedAddr(t *testing.T) string {
 	return l.Addr().String()
 }
 
-// The reasons are derived from errors net/http really returns, not from made-up ones.
+// socksServer accepts every SOCKS5 request before connecting anywhere, as Xray does,
+// and hands the connection to handle.
+func socksServer(t *testing.T, handle func(net.Conn)) string {
+	return listen(t, func(c net.Conn) {
+		buf := make([]byte, 512)
+		c.Read(buf)
+		c.Write([]byte{5, 0})
+		c.Read(buf)
+		c.Write([]byte{5, 0, 0, 1, 0, 0, 0, 0, 0, 0})
+		handle(c)
+	})
+}
+
+// Errors come from real requests through a SOCKS server, the way checks are made.
 func TestFailureReason(t *testing.T) {
 	untrusted := httptest.NewTLSServer(http.NotFoundHandler())
 	defer untrusted.Close()
+	plain := httptest.NewServer(http.NotFoundHandler())
+	defer plain.Close()
 
-	eof := listen(t, func(c net.Conn) { c.Read(make([]byte, 4096)); c.Close() })
-	reset := listen(t, func(c net.Conn) {
-		io.ReadAtLeast(c, make([]byte, 1), 1)
-		c.(*net.TCPConn).SetLinger(0)
-		c.Close()
-	})
-	silent := listen(t, func(c net.Conn) { io.Copy(io.Discard, c) })
+	readRequest := func(c net.Conn) { c.Read(make([]byte, 4096)) }
+	forward := func(addr string) func(net.Conn) {
+		return func(c net.Conn) {
+			up, err := net.Dial("tcp", addr)
+			if err != nil {
+				c.Close()
+				return
+			}
+			go io.Copy(up, c)
+			io.Copy(c, up)
+			c.Close()
+		}
+	}
 
 	cases := []struct {
 		name, url, proxy, want string
 	}{
-		{"timeout", "http://" + silent, "", failureTimeout},
-		{"closed", "http://" + eof, "", failureClosed},
-		{"reset", "http://" + reset, "", failureReset},
-		{"refused", "http://" + closedAddr(t), "", failureRefused},
-		{"untrusted certificate", untrusted.URL, "", failureTLS},
-		{"not a tls server", "https://" + listen(t, func(c net.Conn) { c.Write([]byte("hello\n")); io.Copy(io.Discard, c) }), "", failureTLS},
-		{"socks inbound down", "http://example.com", "socks5://" + closedAddr(t), failureProxy},
-		{"socks inbound closes", "http://example.com", "socks5://" + eof, failureProxy},
+		{"silent", "http://example.com", socksServer(t, func(c net.Conn) { io.Copy(io.Discard, c) }), failureTimeout},
+		{"closed", "http://example.com", socksServer(t, func(c net.Conn) { readRequest(c); c.Close() }), failureClosed},
+		{"reset", "http://example.com", socksServer(t, func(c net.Conn) {
+			readRequest(c)
+			c.(*net.TCPConn).SetLinger(0)
+			c.Close()
+		}), failureClosed},
+		{"closed during tls handshake", "https://example.com", socksServer(t, func(c net.Conn) { readRequest(c); c.Close() }), failureClosed},
+		{"untrusted certificate", "https://example.com", socksServer(t, forward(untrusted.Listener.Addr().String())), failureTLS},
+		{"plain http on https url", "https://example.com", socksServer(t, forward(plain.Listener.Addr().String())), failureTLS},
+		{"inbound down", "http://example.com", closedAddr(t), failureProxy},
+		{"inbound closes handshake", "http://example.com", listen(t, func(c net.Conn) { readRequest(c); c.Close() }), failureProxy},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			tr := &http.Transport{DisableKeepAlives: true}
-			if tc.proxy != "" {
-				u, _ := url.Parse(tc.proxy)
-				tr.Proxy = http.ProxyURL(u)
+			client := &http.Client{
+				Transport: &http.Transport{
+					Proxy:             http.ProxyURL(&url.URL{Scheme: "socks5", Host: tc.proxy}),
+					DisableKeepAlives: true,
+				},
+				Timeout: 500 * time.Millisecond,
 			}
-			client := &http.Client{Transport: tr, Timeout: 500 * time.Millisecond}
 			_, err := client.Get(tc.url)
 			if err == nil {
 				t.Fatal("expected an error")
@@ -82,9 +108,27 @@ func TestFailureReason(t *testing.T) {
 			}
 		})
 	}
+}
 
-	if got := failureReason(&net.DNSError{Err: "no such host", IsNotFound: true}); got != failureDNS {
-		t.Errorf("dns: got %q", got)
+// A download that breaks midway must report the cause, not an invalid response.
+func TestCheckByDownloadInterrupted(t *testing.T) {
+	for want, end := range map[string]func(net.Conn){
+		failureTimeout: func(c net.Conn) { io.Copy(io.Discard, c) },
+		failureClosed:  func(c net.Conn) { c.Close() },
+	} {
+		addr := listen(t, func(c net.Conn) {
+			c.Read(make([]byte, 4096))
+			io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\npartial")
+			end(c)
+		})
+		pc := &ProxyChecker{downloadURL: "http://" + addr, downloadTimeout: 1, downloadMinSize: 50000}
+		ok, _, _, err := pc.checkByDownload(&http.Client{Transport: &http.Transport{DisableKeepAlives: true}})
+		if ok || err == nil {
+			t.Fatalf("%s: ok=%v err=%v, want an error", want, ok, err)
+		}
+		if got := failureReason(err); got != want {
+			t.Errorf("%v: got %q, want %q", err, got, want)
+		}
 	}
 }
 

@@ -293,7 +293,7 @@ func (pc *ProxyChecker) checkByDownload(client *http.Client) (bool, string, time
 			break
 		}
 		if err != nil {
-			return false, fmt.Sprintf("Download error after %d bytes: %v", totalBytes, err), ttfb, nil
+			return false, "", ttfb, fmt.Errorf("download error after %d bytes: %w", totalBytes, err)
 		}
 	}
 

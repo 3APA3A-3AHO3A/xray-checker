@@ -65,7 +65,12 @@ Reason of the last failed check. Exported only while the proxy is down:
 - Type: Gauge
 - Values: Always 1
 - Labels: Same as xray_proxy_status, plus `reason`:
-  `timeout`, `closed`, `reset`, `refused`, `tls`, `dns`, `invalid_response` (wrong status code, unchanged IP or too few bytes), `proxy` (the local Xray inbound failed) or `other`
+  - `timeout`: no answer in time
+  - `closed`: Xray closed the connection without an answer. Most server-side failures look like this: connection refused or reset, unresolved host name, failed TLS handshake with the proxy server
+  - `tls`: TLS error of the check URL, seen through the proxy
+  - `invalid_response`: wrong status code, unchanged IP or too few bytes
+  - `proxy`: the local Xray inbound is not available
+  - `other`: anything else, see the log
 
 ### Custom labels
 

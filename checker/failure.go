@@ -5,20 +5,23 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/http"
 	"syscall"
 )
 
 // Values of the "reason" label of xray_proxy_failure. The set is fixed, so the label
 // stays low-cardinality; the full error text is in the log.
+//
+// Checks go through the local Xray SOCKS inbound, which accepts the request before it
+// dials the proxy server. Whatever goes wrong behind it (server refuses, resets, does
+// not resolve, fails the TLS handshake) normally reaches the checker as a closed
+// connection, or as a timeout if that comes first, so these cases share one reason.
 const (
-	failureTimeout         = "timeout"
-	failureProxy           = "proxy"            // the local Xray SOCKS inbound refused the request
-	failureDNS             = "dns"              // host name did not resolve
-	failureTLS             = "tls"              // TLS handshake or certificate error
-	failureRefused         = "refused"          // connection refused
-	failureReset           = "reset"            // connection reset
-	failureClosed          = "closed"           // connection closed without an answer (EOF)
+	failureTimeout         = "timeout"          // no answer in time
+	failureClosed          = "closed"           // Xray closed the connection without an answer
+	failureTLS             = "tls"              // TLS error of the check URL, seen through the proxy
 	failureInvalidResponse = "invalid_response" // wrong status, unchanged IP or too few bytes
+	failureProxy           = "proxy"            // the local Xray inbound is not available
 	failureOther           = "other"
 )
 
@@ -29,27 +32,20 @@ func failureReason(err error) string {
 		return failureTimeout
 	}
 
-	// net/http reports a failed dial or SOCKS handshake with the proxy itself this way.
+	// net/http reports a failed dial of the SOCKS inbound or its handshake this way.
 	var opErr *net.OpError
 	if errors.As(err, &opErr) && (opErr.Op == "proxyconnect" || opErr.Op == "socks connect") {
 		return failureProxy
 	}
 
-	var dnsErr *net.DNSError
 	var certErr *tls.CertificateVerificationError
 	var recordErr tls.RecordHeaderError
-	var alertErr tls.AlertError
 	switch {
-	case errors.As(err, &dnsErr):
-		return failureDNS
-	case errors.As(err, &certErr), errors.As(err, &recordErr), errors.As(err, &alertErr),
-		errors.As(err, &opErr) && opErr.Op == "remote error":
+	case errors.As(err, &certErr), errors.As(err, &recordErr), errors.Is(err, http.ErrSchemeMismatch),
+		errors.As(err, &opErr) && opErr.Op == "remote error": // TLS alert
 		return failureTLS
-	case errors.Is(err, syscall.ECONNREFUSED):
-		return failureRefused
-	case errors.Is(err, syscall.ECONNRESET), errors.Is(err, syscall.EPIPE):
-		return failureReset
-	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF),
+		errors.Is(err, syscall.ECONNRESET), errors.Is(err, syscall.EPIPE):
 		return failureClosed
 	}
 	return failureOther
