@@ -147,3 +147,28 @@ func TestSanitizeLabelName(t *testing.T) {
 		}
 	}
 }
+
+// Exit IP and failure reason are emitted only where known, and a custom label with the
+// same name must not break the scrape.
+func TestCollectorExitIPAndFailure(t *testing.T) {
+	src := fakeSource{pms: []ProxyMetric{
+		{Protocol: "vless", Address: "1.1.1.1:443", Name: "A", StableID: "id1", Online: true, ExitIP: "203.0.113.7",
+			CustomLabels: map[string]string{"ip": "custom", "location": "NL"}},
+		{Protocol: "vless", Address: "2.2.2.2:443", Name: "B", StableID: "id2", Failure: "timeout",
+			CustomLabels: map[string]string{"reason": "custom"}},
+		{Protocol: "vless", Address: "3.3.3.3:443", Name: "C", StableID: "id3", Online: true},
+	}}
+	got := gatherSeries(t, NewCollector("", src))
+
+	if n := len(got["xray_proxy_status"]); n != 3 {
+		t.Errorf("expected 3 status series, got %d", n)
+	}
+	exit := got["xray_proxy_exit_ip"]
+	if len(exit) != 1 || !strings.Contains(exit[0], "ip=203.0.113.7") || !strings.Contains(exit[0], "location=NL") || !strings.Contains(exit[0], "stable_id=id1") {
+		t.Errorf("unexpected exit ip series: %v", exit)
+	}
+	failure := got["xray_proxy_failure"]
+	if len(failure) != 1 || !strings.Contains(failure[0], "reason=timeout") || !strings.Contains(failure[0], "stable_id=id2") {
+		t.Errorf("unexpected failure series: %v", failure)
+	}
+}

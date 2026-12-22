@@ -3,7 +3,7 @@ title: Метрики
 description: Параметры и примеры метрик
 ---
 
-Xray Checker предоставляет две метрики Prometheus для мониторинга состояния и производительности прокси. Подробнее о настройке интеграции читайте в разделе [Prometheus](/ru/integrations/prometheus).
+Xray Checker предоставляет метрики Prometheus для мониторинга состояния и производительности прокси. Подробнее о настройке интеграции читайте в разделе [Prometheus](/ru/integrations/prometheus).
 
 Для визуализации метрик рекомендуется использовать [Grafana](/ru/integrations/grafana).
 
@@ -50,9 +50,26 @@ xray_proxy_status{protocol="vless",address="example.com:443",name="proxy1",stabl
 xray_proxy_latency_ms{protocol="vless",address="example.com:443",name="proxy1",stable_id="a1b2c3d4e5f67890",sub_name="Premium VPN",group_name="",instance="dc1"} 156
 ```
 
+### xray_proxy_exit_ip
+
+IP-адрес выхода, который увидел сервис проверки IP. Экспортируется после успешной проверки с `PROXY_CHECK_METHOD=ip` и показывает, если трафик уходит не тем маршрутом:
+
+- Тип: Gauge
+- Значения: Всегда 1
+- Метки: Те же, что и у xray_proxy_status, и `ip`
+
+### xray_proxy_failure
+
+Причина последней неудачной проверки. Экспортируется, только пока прокси недоступен:
+
+- Тип: Gauge
+- Значения: Всегда 1
+- Метки: Те же, что и у xray_proxy_status, и `reason`:
+  `timeout`, `closed`, `reset`, `refused`, `tls`, `dns`, `invalid_response` (не тот код ответа, IP не изменился или получено мало данных), `proxy` (сбой локального inbound Xray) или `other`
+
 ### Кастомные лейблы
 
-Outbound в [JSON-подписке](/ru/configuration/subscription#9-кастомные-лейблы-метрик) может содержать объект `metricsLabels`. Его записи добавляются как дополнительные лейблы на обеих метриках этого прокси, рядом со встроенными лейблами выше:
+Outbound в [JSON-подписке](/ru/configuration/subscription#9-кастомные-лейблы-метрик) может содержать объект `metricsLabels`. Его записи добавляются как дополнительные лейблы на всех метриках этого прокси, рядом со встроенными лейблами выше:
 
 ```text
 xray_proxy_status{protocol="trojan",address="1.1.1.1:443",name="proxy1",stable_id="a1b2c3d4e5f67890",sub_name="",group_name="",location="Netherlands, Amsterdam",hoster="FreeVDS"} 1

@@ -40,6 +40,8 @@ type ProxyMetric struct {
 	CustomLabels map[string]string
 	Online       bool
 	LatencyMs    float64
+	ExitIP       string // set after a successful check with the "ip" method
+	Failure      string // reason of a failed check, empty when online
 }
 
 // MetricsSource supplies the current proxy snapshot to the Collector. The checker
@@ -48,8 +50,8 @@ type MetricsSource interface {
 	MetricsSnapshot() []ProxyMetric
 }
 
-// Collector renders xray_proxy_status / xray_proxy_latency_ms from the current
-// proxy snapshot on every scrape. It is an *unchecked* collector (Describe is a
+// Collector renders xray_proxy_status / xray_proxy_latency_ms, plus xray_proxy_exit_ip
+// and xray_proxy_failure where known, from the current proxy snapshot on every scrape. It is an *unchecked* collector (Describe is a
 // no-op) so the registry permits series whose label-name sets differ across the
 // same metric family — required because each proxy may carry different custom
 // metricsLabels.
@@ -86,7 +88,31 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 		}
 		ch <- prometheus.MustNewConstMetric(statusDesc, prometheus.GaugeValue, status, values...)
 		ch <- prometheus.MustNewConstMetric(latencyDesc, prometheus.GaugeValue, pm.LatencyMs, values...)
+
+		if pm.ExitIP != "" {
+			c.collectInfo(ch, "xray_proxy_exit_ip",
+				"Exit IP seen by the IP check service, always 1", names, values, "ip", pm.ExitIP)
+		}
+		if pm.Failure != "" {
+			c.collectInfo(ch, "xray_proxy_failure",
+				"Reason of the last failed check, always 1", names, values, "reason", pm.Failure)
+		}
 	}
+}
+
+// collectInfo emits a constant 1 with one extra label. A custom metricsLabel of the same
+// name is replaced, since a duplicate label name would make the descriptor invalid.
+func (c *Collector) collectInfo(ch chan<- prometheus.Metric, metric, help string, names, values []string, label, value string) {
+	infoNames := make([]string, 0, len(names)+1)
+	infoValues := make([]string, 0, len(values)+1)
+	for i, name := range names {
+		if name != label {
+			infoNames = append(infoNames, name)
+			infoValues = append(infoValues, values[i])
+		}
+	}
+	desc := prometheus.NewDesc(metric, help, append(infoNames, label), nil)
+	ch <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, 1, append(infoValues, value)...)
 }
 
 // labelsFor builds aligned label-name/value slices: the fixed base labels, the

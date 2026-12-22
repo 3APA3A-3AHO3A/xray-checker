@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -41,6 +43,8 @@ type proxyResult struct {
 	status    bool
 	latency   time.Duration
 	lastCheck time.Time
+	exitIP    string // address reported by the last successful "ip" check
+	failure   string // reason of the last failed check, see failureReason
 }
 
 func NewProxyChecker(proxies []*models.ProxyConfig, startPort int, ipCheckURL string, ipCheckTimeout int, genMethodURL string, downloadURL string, downloadTimeout int, downloadMinSize int64, checkMethod string, checkConcurrency int) *ProxyChecker {
@@ -116,23 +120,20 @@ func (pc *ProxyChecker) checkProxyInternal(proxy *models.ProxyConfig) {
 
 	metricKey := proxyMetricKey(proxy)
 
-	storeResult := func(status bool, latency time.Duration) {
-		pc.results.Store(metricKey, proxyResult{
-			status:    status,
-			latency:   latency,
-			lastCheck: time.Now(),
-		})
+	storeResult := func(r proxyResult) {
+		r.lastCheck = time.Now()
+		pc.results.Store(metricKey, r)
 	}
 
-	setFailed := func() {
-		storeResult(false, 0)
+	setFailed := func(reason string) {
+		storeResult(proxyResult{failure: reason})
 	}
 
 	proxyURL := fmt.Sprintf("socks5://127.0.0.1:%d", pc.startPort+proxy.Index)
 	proxyURLParsed, err := url.Parse(proxyURL)
 	if err != nil {
 		logger.Error("Error parsing proxy URL %s: %v", proxyURL, err)
-		setFailed()
+		setFailed(failureOther)
 
 		return
 	}
@@ -149,9 +150,10 @@ func (pc *ProxyChecker) checkProxyInternal(proxy *models.ProxyConfig) {
 	var checkErr error
 	var logMessage string
 	var latency time.Duration
+	var exitIP string
 
 	if pc.checkMethod == "ip" {
-		checkSuccess, logMessage, latency, checkErr = pc.checkByIP(client)
+		checkSuccess, logMessage, exitIP, latency, checkErr = pc.checkByIP(client)
 	} else if pc.checkMethod == "status" {
 		checkSuccess, logMessage, latency, checkErr = pc.checkByGen(client)
 	} else if pc.checkMethod == "download" {
@@ -163,24 +165,26 @@ func (pc *ProxyChecker) checkProxyInternal(proxy *models.ProxyConfig) {
 
 	if checkErr != nil {
 		logger.Error("%s | %v", proxy.Name, checkErr)
-		setFailed()
+		setFailed(failureReason(checkErr))
 
 		return
 	}
 
 	if !checkSuccess {
 		logger.Error("%s | Failed | %s | Latency: %s", proxy.Name, logMessage, latency)
-		setFailed()
+		setFailed(failureInvalidResponse)
 	} else {
 		logger.Result("%s | Success | %s | Latency: %s", proxy.Name, logMessage, latency)
-		storeResult(true, latency)
+		storeResult(proxyResult{status: true, latency: latency, exitIP: exitIP})
 	}
 }
 
-func (pc *ProxyChecker) checkByIP(client *http.Client) (bool, string, time.Duration, error) {
+// checkByIP returns, in order: success, log message, exit IP (empty when the service
+// answered with something else than an address), latency and error.
+func (pc *ProxyChecker) checkByIP(client *http.Client) (bool, string, string, time.Duration, error) {
 	req, err := http.NewRequest("GET", pc.ipCheck, nil)
 	if err != nil {
-		return false, "", 0, err
+		return false, "", "", 0, err
 	}
 
 	var ttfb time.Duration
@@ -194,18 +198,23 @@ func (pc *ProxyChecker) checkByIP(client *http.Client) (bool, string, time.Durat
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return false, "", 0, err
+		return false, "", "", 0, err
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return false, "", ttfb, err
+		return false, "", "", ttfb, err
 	}
 
 	proxyIP := string(body)
 	logMessage := fmt.Sprintf("Source IP: %s | Proxy IP: %s", pc.currentIP, proxyIP)
-	return proxyIP != pc.currentIP, logMessage, ttfb, nil
+
+	exitIP := ""
+	if ip := net.ParseIP(strings.TrimSpace(proxyIP)); ip != nil {
+		exitIP = ip.String()
+	}
+	return proxyIP != pc.currentIP, logMessage, exitIP, ttfb, nil
 }
 
 func (pc *ProxyChecker) checkByGen(client *http.Client) (bool, string, time.Duration, error) {
@@ -360,6 +369,8 @@ func (pc *ProxyChecker) MetricsSnapshot() []metrics.ProxyMetric {
 			CustomLabels: proxy.MetricsLabels,
 			Online:       r.status,
 			LatencyMs:    float64(r.latency.Milliseconds()),
+			ExitIP:       r.exitIP,
+			Failure:      r.failure,
 		})
 	}
 	return out

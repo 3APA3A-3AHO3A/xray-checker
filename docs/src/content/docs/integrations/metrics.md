@@ -3,7 +3,7 @@ title: Metrics
 description: Metrics options and examples
 ---
 
-Xray Checker provides two Prometheus metrics for monitoring proxy status and performance. For detailed setup instructions, see [Prometheus integration](/integrations/prometheus).
+Xray Checker provides Prometheus metrics for monitoring proxy status and performance. For detailed setup instructions, see [Prometheus integration](/integrations/prometheus).
 
 For metric visualization, we recommend using [Grafana](/integrations/grafana).
 
@@ -50,9 +50,26 @@ Example:
 xray_proxy_latency_ms{protocol="vless",address="example.com:443",name="proxy1",stable_id="a1b2c3d4e5f67890",sub_name="Premium VPN",group_name="",instance="dc1"} 156
 ```
 
+### xray_proxy_exit_ip
+
+Exit IP seen by the IP check service. Exported after a successful check with `PROXY_CHECK_METHOD=ip`, so traffic leaving through an unexpected route is visible:
+
+- Type: Gauge
+- Values: Always 1
+- Labels: Same as xray_proxy_status, plus `ip`
+
+### xray_proxy_failure
+
+Reason of the last failed check. Exported only while the proxy is down:
+
+- Type: Gauge
+- Values: Always 1
+- Labels: Same as xray_proxy_status, plus `reason`:
+  `timeout`, `closed`, `reset`, `refused`, `tls`, `dns`, `invalid_response` (wrong status code, unchanged IP or too few bytes), `proxy` (the local Xray inbound failed) or `other`
+
 ### Custom labels
 
-Outbounds in a [JSON subscription](/configuration/subscription#9-custom-metric-labels) may define a `metricsLabels` object. Its entries are added as extra labels on both metrics for that proxy, alongside the built-in labels above:
+Outbounds in a [JSON subscription](/configuration/subscription#9-custom-metric-labels) may define a `metricsLabels` object. Its entries are added as extra labels on every metric of that proxy, alongside the built-in labels above:
 
 ```text
 xray_proxy_status{protocol="trojan",address="1.1.1.1:443",name="proxy1",stable_id="a1b2c3d4e5f67890",sub_name="",group_name="",location="Netherlands, Amsterdam",hoster="FreeVDS"} 1
